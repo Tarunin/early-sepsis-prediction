@@ -1,0 +1,165 @@
+# Sepsis feature extraction — runtime configuration
+# Single source of truth for modality name mappings, clip ranges, and splits.
+
+paths:
+  raw_dir: data/raw
+  interim_dir: data/interim
+  processed_dir: data/processed
+  # Input CSVs
+  cohort_csv: data/raw/cohort.csv
+  vitals_csv: data/raw/vitals_raw.csv
+  labs_csv: data/raw/labs_raw.csv
+  radiology_csv: data/raw/Radiology_reports.csv   # adjust if your file is named differently
+
+cohort:
+  # The cohort already has these columns. Listed here to make column references auditable.
+  key_columns:
+    - stay_id
+    - subject_id
+    - hadm_id
+  time_columns:
+    - intime
+    - outtime
+    - window_start
+    - window_end
+  label_column: label
+  regression_target: time_to_sepsis_hrs   # null for negatives
+
+window:
+  # Variable-length observation windows per regenerated cohort (§6.1).
+  # Positives: window_end = intime + (time_to_sepsis_hrs - 3) hours
+  # Negatives: window duration sampled from positive distribution (seeded at 42)
+  min_duration_hours: 3         # min for any stay (enforced by time_to_sepsis_hrs >= 6h floor)
+  max_duration_hours: 21        # max for any stay (from time_to_sepsis_hrs = 24h)
+  bin_minutes: 60
+  max_bins: 21                  # pad length for stacked tensor
+  padding_side: right           # pad with zeros at the end
+  lead_time_hours: 3            # mandatory lead before sepsis onset for positives
+
+cohort_regeneration:
+  # Required upstream (SQL) before feature extraction runs. Integrity-checked
+  # by scripts/cohort_integrity_check.py before any feature script runs.
+  exclusions:
+    min_age: 18
+    min_icu_los_hours: 4
+    min_time_to_sepsis_hrs: 6   # NEW — guarantees 3h observation + 3h lead
+    max_time_to_sepsis_hrs: 24
+  negative_window_matching:
+    strategy: sample_from_positives   # draw durations from empirical positive distribution
+    seed: 42
+  expected_counts:
+    positives: 5600     # approximate; exact depends on regen
+    negatives: 45893
+    total: 51493
+    positive_rate: 0.109
+
+splits:
+  # Splits come UPSTREAM from cohort.csv's `split` column ({train, val, test}).
+  # This pipeline VALIDATES them; it does NOT re-split. See PRD §6.2.
+  source: cohort_column
+  column_name: split
+  expected_values: [train, val, test]
+  target_ratios:
+    train: 0.70
+    val: 0.10
+    test: 0.20
+  tolerance:
+    ratio_abs: 0.05              # |observed − target| ≤ 5% per split
+    positive_rate_spread: 0.02   # max−min positive rate across splits < 2%
+  group_by: subject_id           # no subject appears in >1 split (asserted)
+
+vitals:
+  # Mapping: PRD feature name -> vital_name string in the raw CSV.
+  # Order matters — this defines the first 6 of the 7 raw per-bin features.
+  # GCS_total is derived (see `gcs` below) and appended as the 7th raw feature.
+  # Final per-bin vector shape = 7 raw + 3 deltas + 10 missingness = 20.
+  # Final stay tensor shape = (max_bins=21, 20); see PRD §5.1.
+  features:
+    HR:
+      source: "Heart Rate"
+      clip: [20, 220]
+      units: "bpm"
+    RR:
+      source: "Respiratory Rate"
+      clip: [4, 60]
+      units: "breaths/min"
+    SpO2:
+      source: "O2 saturation pulseoxymetry"
+      clip: [50, 100]
+      units: "percent"
+    MAP:
+      source: "Non Invasive Blood Pressure mean"
+      clip: [30, 180]
+      units: "mmHg"
+    SBP:
+      source: "Non Invasive Blood Pressure systolic"
+      clip: [40, 250]
+      units: "mmHg"
+    Temp_F:
+      source: "Temperature Fahrenheit"
+      clip: [80, 110]
+      units: "degrees Fahrenheit"   # IMPORTANT: data is in Fahrenheit, not Celsius
+    # GCS_total is derived — see gcs block below.
+
+  # GCS requires summing three components at the per-bin level.
+  gcs:
+    components:
+      GCS_eye:
+        source: "GCS - Eye Opening"
+        range: [1, 4]
+      GCS_verbal:
+        source: "GCS - Verbal Response"
+        range: [1, 5]
+      GCS_motor:
+        source: "GCS - Motor Response"
+        range: [1, 6]
+    # GCS_total = eye + verbal + motor per bin, requires all three present
+
+  # Derived delta features — computed AFTER imputation
+  deltas:
+    - HR
+    - RR
+    - SpO2
+
+  # Stays with zero vitals across the window are excluded
+  exclude_reason_no_vitals: "no_vitals"
+
+labs:
+  # Soft caps (clip-to-boundary), not hard exclusions — these values are biologically possible
+  features:
+    Lactate:
+      source: "Lactate"
+      cap: 30
+      units: "mmol/L"
+    WBC:
+      source: "White Blood Cells"
+      cap: 200
+      units: "K/uL"
+    Creatinine:
+      source: "Creatinine"
+      cap: 20
+      units: "mg/dL"
+    Platelets:
+      source: "Platelet Count"
+      cap: 1500
+      units: "K/uL"
+  # Bilirubin excluded per proposal (2.4% coverage)
+  # Strategy: last value in window; if missing, impute with training-split training mean
+
+radiology:
+  text_column: report_text
+  model_name: emilyalsentzer/Bio_ClinicalBERT
+  max_length: 512
+  multi_report_strategy: concatenate_chronological
+  # When multiple reports per stay: sort by charttime ascending, concatenate with
+  # a single space between. Tokenizer truncates to 512 (truncation_side="left" to
+  # keep the most recent report when truncation is needed).
+  truncation_side: left
+
+baseline_aggregates:
+  # For sklearn baselines. Per stay, per raw vital/lab: mean, std, min, max, last, count.
+  stats: [mean, std, min, max, last, count]
+
+logging:
+  level: INFO
+  format: "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
