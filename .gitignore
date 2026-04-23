@@ -12,3 +12,6 @@ build/
 
 # Cursor-specific (local dev only)
 .cursorrules
+
+# Jupyter auto-generated checkpoint files
+.ipynb_checkpoints/
