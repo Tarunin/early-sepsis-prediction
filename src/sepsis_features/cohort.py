@@ -146,6 +146,49 @@ def check_age(cohort: pd.DataFrame, min_age: int) -> CheckResult:
     )
 
 
+def check_age_present_and_valid(cohort: pd.DataFrame) -> CheckResult:
+    """PRD §3: ``age`` is an int in ``[18, 120]`` with zero nulls.
+
+    Stricter than :func:`check_age` — the latter only guards the lower
+    bound from PRD §6.1's exclusion rule. ``aggregates.py`` passes ``age``
+    straight through as a static feature with **no imputation**, so any
+    null or out-of-range value would land in the training matrix
+    unchanged and either crash the model or train on garbage. This check
+    is the tripwire that catches either failure mode upstream.
+    """
+    n_null = int(cohort["age"].isna().sum())
+    invalid = (cohort["age"] < 18) | (cohort["age"] > 120)
+    n_invalid = int(invalid.fillna(False).sum())
+    passed = n_null == 0 and n_invalid == 0
+    detail = (
+        f"all {len(cohort)} stays have age ∈ [18, 120]"
+        if passed
+        else f"{n_null} null ages, {n_invalid} stays with age ∉ [18, 120]"
+    )
+    return CheckResult("age_present_and_valid", passed, detail)
+
+
+def check_gender_valid(cohort: pd.DataFrame) -> CheckResult:
+    """PRD §3: ``gender`` is a non-null string in ``{'M', 'F'}``.
+
+    ``aggregates.py`` encodes gender as a single binary ``gender_M``
+    column (M → 1, F → 0). A null or unexpected value (e.g. 'U',
+    'Unknown') would silently map to 0 under a naive ``== 'M'``
+    comparison, which would misrepresent the stay in the training matrix.
+    Fail loudly here so an upstream cohort regen that loosens the domain
+    can't silently leak into the features.
+    """
+    n_null = int(cohort["gender"].isna().sum())
+    bad_values = sorted(set(cohort["gender"].dropna().unique()) - {"M", "F"})
+    passed = n_null == 0 and not bad_values
+    detail = (
+        f"all {len(cohort)} stays have gender ∈ {{M, F}}"
+        if passed
+        else f"{n_null} null gender; unexpected values: {bad_values}"
+    )
+    return CheckResult("gender_valid", passed, detail)
+
+
 def check_icu_los(cohort: pd.DataFrame, min_hours: int) -> CheckResult:
     """PRD §6.1 exclusion 2: ICU LOS ≥ 4h."""
     los_h = _hours_between(cohort["intime"], cohort["outtime"])
@@ -325,6 +368,8 @@ def run_all_checks(cohort: pd.DataFrame, cfg: Config) -> list[CheckResult]:
         check_schema(cohort),
         check_unique_stay_ids(cohort),
         check_age(cohort, min_age=excl.min_age),
+        check_age_present_and_valid(cohort),
+        check_gender_valid(cohort),
         check_icu_los(cohort, min_hours=excl.min_icu_los_hours),
         check_time_to_sepsis_range(
             cohort, min_tts=excl.min_time_to_sepsis_hrs, max_tts=excl.max_time_to_sepsis_hrs

@@ -20,9 +20,10 @@ It answers three questions at a glance:
    row 17 of labs/features.parquet" — the single class of bug the
    manifest exists to prevent.
 3. **What feature-name contracts do the modules advertise?** The 20-slot
-   vitals layout, the 8 labs columns, and the 66 aggregate stat names
-   are copied into the manifest so consumers can index into tensors /
-   parquets without re-reading each module's config.
+   vitals layout, the 8 labs columns, and the 68 aggregate feature
+   names (66 stat columns + ``age`` + ``gender_M``) are copied into the
+   manifest so consumers can index into tensors / parquets without
+   re-reading each module's config.
 
 Two entry points
 ----------------
@@ -145,8 +146,9 @@ class Manifest:
         feature_names_vitals: length-20 list from vitals' feature_names.json.
         feature_names_labs: the 8 non-``stay_id`` columns from
             ``labs/features.parquet``.
-        feature_names_aggregates: the 66 stat columns from
-            ``baseline/aggregates.parquet``.
+        feature_names_aggregates: the 68 feature columns from
+            ``baseline/aggregates.parquet`` (66 stats +
+            ``age`` + ``gender_M``).
         extraction_timestamp_utc: ISO-8601 timestamp at manifest build time.
         git_commit_sha: full 40-char SHA if the repo is a git worktree and
             ``git`` is on PATH; ``None`` otherwise.
@@ -468,7 +470,14 @@ def _derive_labs_feature_names(processed_dir: Path) -> list[str]:
 
 
 def _derive_aggregates_feature_names(processed_dir: Path) -> list[str]:
-    """Return every column of ``baseline/aggregates.parquet`` except the 3 metadata cols."""
+    """Return every column of ``baseline/aggregates.parquet`` except the 3 metadata cols.
+
+    Expected length is 68 (66 stat columns + 2 static: ``age``, ``gender_M``).
+    The function itself is agnostic to the count — any future extension
+    (e.g. more static features) will flow through without a manifest
+    code change, which is why consumers should trust ``len(...)`` rather
+    than a hardcoded constant.
+    """
     df = read_parquet(processed_dir / ARTIFACT_PATHS["aggregates"])
     return [c for c in df.columns if c not in (STAY_ID_COL, LABEL_COL, SPLIT_COL)]
 

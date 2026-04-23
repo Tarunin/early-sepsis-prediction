@@ -23,7 +23,9 @@ import pytest
 
 from sepsis_features import aggregates as agg_mod
 from sepsis_features.aggregates import (
+    STATIC_FEATURE_COLS,
     AggregatesExtractionResult,
+    build_all_feature_names,
     build_stat_feature_names,
     extract_aggregates,
     save_aggregates_outputs,
@@ -102,12 +104,13 @@ def tiny_env(cfg):
         "label": 0,
         "time_to_sepsis_hrs": np.nan,
         "age": 60,
+        "gender": "M",
         "los_hours": 24.0,
     }
     cohort = pd.DataFrame(
         [
             {"stay_id": 100, "subject_id": 1, "hadm_id": 1, "split": "train", **base_stay},
-            {"stay_id": 200, "subject_id": 2, "hadm_id": 2, "split": "val", **base_stay},
+            {"stay_id": 200, "subject_id": 2, "hadm_id": 2, "split": "val", **base_stay, "gender": "F"},
             {"stay_id": 300, "subject_id": 3, "hadm_id": 3, "split": "test", **base_stay},
         ]
     )
@@ -174,7 +177,7 @@ def fixture_result(
 
 
 def test_feature_names_match_user_spec(cfg):
-    """11 features × 6 stats = 66 names; order is feature-major, stat-minor."""
+    """11 features × 6 stats = 66 stat names; order is feature-major, stat-minor."""
     names = build_stat_feature_names(cfg)
     assert len(names) == 66
     expected_head = [f"HR_{s}" for s in STATS_ORDER]
@@ -185,12 +188,22 @@ def test_feature_names_match_user_spec(cfg):
     assert names[6 * 6 : 7 * 6] == [f"GCS_total_{s}" for s in STATS_ORDER]
 
 
+def test_build_all_feature_names_appends_static_features(cfg):
+    """The 68-name list is 66 stats + (age, gender_M) in that fixed order."""
+    names = build_all_feature_names(cfg)
+    assert len(names) == 68
+    assert names[:66] == build_stat_feature_names(cfg)
+    assert names[-2:] == list(STATIC_FEATURE_COLS)
+    assert names[-2:] == ["age", "gender_M"]
+
+
 def test_fixture_output_columns_and_dtypes(fixture_result, fixture_cohort):
     df = fixture_result.features
     assert len(df) == len(fixture_cohort)
-    # Total column count: stay_id + label + split + 66 stats = 69.
-    assert df.shape == (len(fixture_cohort), 69)
+    # Total column count: stay_id + label + split + 66 stats + age + gender_M = 71.
+    assert df.shape == (len(fixture_cohort), 71)
     assert list(df.columns[:3]) == ["stay_id", "label", "split"]
+    assert list(df.columns[-2:]) == ["age", "gender_M"]
     assert df["stay_id"].dtype == np.int64
     assert df["label"].dtype == np.int64
     # Count columns int64; other stat columns float64.
@@ -201,6 +214,27 @@ def test_fixture_output_columns_and_dtypes(fixture_result, fixture_cohort):
             assert not df[f"{feat}_{stat}"].isna().any(), (
                 f"{feat}_{stat} has NaNs — imputation failed"
             )
+    # Static features: int64, non-null, in-domain.
+    assert df["age"].dtype == np.int64
+    assert df["gender_M"].dtype == np.int64
+    assert not df["age"].isna().any()
+    assert not df["gender_M"].isna().any()
+    assert df["age"].between(18, 120).all()
+    assert df["gender_M"].isin([0, 1]).all()
+
+
+def test_fixture_static_features_mirror_cohort(fixture_result, fixture_cohort):
+    """Age is passed through unchanged; gender_M == (gender == 'M')."""
+    df = fixture_result.features
+    assert df["age"].tolist() == fixture_cohort["age"].astype("int64").tolist()
+    expected_gender_m = (fixture_cohort["gender"] == "M").astype("int64").tolist()
+    assert df["gender_M"].tolist() == expected_gender_m
+
+
+def test_feature_names_in_result_match_68_column_layout(fixture_result, cfg):
+    """The dataclass's ``feature_names`` contract tracks the 68-name layout."""
+    assert fixture_result.feature_names == build_all_feature_names(cfg)
+    assert fixture_result.feature_names[-2:] == ["age", "gender_M"]
 
 
 def test_fixture_row_order_matches_cohort(fixture_result, fixture_cohort):
@@ -291,6 +325,7 @@ def test_gcs_total_requires_full_triad(cfg):
         "label": 0,
         "time_to_sepsis_hrs": np.nan,
         "age": 60,
+        "gender": "M",
         "los_hours": 24.0,
     }
     cohort = pd.DataFrame(
@@ -351,6 +386,7 @@ def test_lab_soft_cap_applies_in_aggregates(cfg):
         "label": 0,
         "time_to_sepsis_hrs": np.nan,
         "age": 60,
+        "gender": "M",
         "los_hours": 24.0,
     }
     cohort = pd.DataFrame(
@@ -399,6 +435,7 @@ def test_out_of_window_observations_dropped(cfg):
         "label": 0,
         "time_to_sepsis_hrs": np.nan,
         "age": 60,
+        "gender": "M",
         "los_hours": 24.0,
     }
     # Two training stays — stay 100 anchors every feature; stay 200 has
@@ -449,6 +486,68 @@ def test_metadata_columns_preserved(fixture_result, fixture_cohort):
     assert df["stay_id"].tolist() == fixture_cohort["stay_id"].astype("int64").tolist()
     assert df["label"].tolist() == fixture_cohort["label"].astype("int64").tolist()
     assert df["split"].tolist() == fixture_cohort["split"].astype(str).tolist()
+
+
+# --------------------------------------------------------------------------- #
+# Static features: binary encoding, domain assertions
+# --------------------------------------------------------------------------- #
+
+
+def test_gender_m_binary_encoding_in_tiny_env(tiny_env):
+    """Stay 100 is M → gender_M=1; stay 200 is F → gender_M=0."""
+    cohort, vitals, labs, cfg = tiny_env
+    result = extract_aggregates(vitals, labs, cohort, cfg)
+    df = result.features
+    assert int(df.loc[df["stay_id"] == 100, "gender_M"].iloc[0]) == 1
+    assert int(df.loc[df["stay_id"] == 200, "gender_M"].iloc[0]) == 0
+    assert int(df.loc[df["stay_id"] == 300, "gender_M"].iloc[0]) == 1  # base_stay M
+
+
+def test_age_pass_through_in_tiny_env(tiny_env):
+    """Age is passed through untouched (no stats, no imputation)."""
+    cohort, vitals, labs, cfg = tiny_env
+    result = extract_aggregates(vitals, labs, cohort, cfg)
+    # Every cohort stay sets age=60 in the tiny_env base_stay.
+    assert (result.features["age"] == 60).all()
+
+
+def test_gender_null_raises_loudly(tiny_env):
+    """A silent 'gender.isna() maps to 0' path would be a compliance bug."""
+    cohort, vitals, labs, cfg = tiny_env
+    cohort = cohort.copy()
+    cohort["gender"] = cohort["gender"].astype(object)
+    cohort.loc[0, "gender"] = None
+    with pytest.raises(ValueError, match="gender"):
+        extract_aggregates(vitals, labs, cohort, cfg)
+
+
+def test_gender_unexpected_value_raises_loudly(tiny_env):
+    """'U' / 'Unknown' would silently map to 0 under a naive ==; must raise."""
+    cohort, vitals, labs, cfg = tiny_env
+    cohort = cohort.copy()
+    cohort["gender"] = cohort["gender"].astype(object)
+    cohort.loc[0, "gender"] = "U"
+    with pytest.raises(ValueError, match="gender"):
+        extract_aggregates(vitals, labs, cohort, cfg)
+
+
+def test_age_null_raises_loudly(tiny_env):
+    """Age is asserted non-null in the extractor; a silent NaN would poison
+    the feature matrix."""
+    cohort, vitals, labs, cfg = tiny_env
+    cohort = cohort.copy()
+    cohort["age"] = cohort["age"].astype("Float64")
+    cohort.loc[0, "age"] = pd.NA
+    with pytest.raises(ValueError, match="age"):
+        extract_aggregates(vitals, labs, cohort, cfg)
+
+
+def test_age_out_of_range_raises_loudly(tiny_env):
+    cohort, vitals, labs, cfg = tiny_env
+    cohort = cohort.copy()
+    cohort.loc[0, "age"] = 200  # above clinical ceiling
+    with pytest.raises(ValueError, match=r"(age|\[18, 120\])"):
+        extract_aggregates(vitals, labs, cohort, cfg)
 
 
 # --------------------------------------------------------------------------- #

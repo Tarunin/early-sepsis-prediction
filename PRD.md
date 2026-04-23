@@ -138,6 +138,7 @@ data/processed/
 │   └── stay_ids.pt                 # Tensor(N,) int64, alignment with the above
 └── baseline/
     └── aggregates.parquet          # one row per stay_id: sklearn-ready feature vector
+                                    # (66 windowed stat features + age + gender_M)
 ```
 
 All tensors are row-aligned to `cohort_clean.parquet`: row `i` in the parquet corresponds to index `i` in every `.pt` file. This is enforced at manifest-build time via an assertion.
@@ -252,7 +253,18 @@ Followed by **10 binary missingness indicators** (`1` = the raw value was missin
 
 ### 5.4 Baseline aggregates (for sklearn models)
 
-Per stay, for each vital and lab: mean, std, min, max, last, plus count of observations. One wide row per stay in `aggregates.parquet`.
+Per stay, for each vital and lab: mean, std, min, max, last, plus count of observations — 11 features × 6 stats = 66 windowed columns. One wide row per stay in `aggregates.parquet`.
+
+**Static per-stay features (appended after the 66 stat columns, in this fixed order):**
+
+| # | Feature    | Dtype  | Source                                | Encoding                                                    |
+|---|------------|--------|---------------------------------------|-------------------------------------------------------------|
+| 1 | `age`      | int64  | `cohort["age"]`                       | Pass-through. Integrity check asserts `age ∈ [18, 120]` with zero nulls. |
+| 2 | `gender_M` | int64  | `cohort["gender"]`                    | Binary: 1 if `gender == "M"`, 0 if `gender == "F"`. Single column, **not one-hot**. Integrity check asserts `gender ∈ {"M", "F"}` with zero nulls. |
+
+Static features are **not windowed, not aggregated, not imputed, not scaled**. Any scaling/standardization required by downstream models (e.g. LogReg) is the consumer's responsibility — `aggregates.parquet` stores raw values so every model (RF, LogReg, XGBoost) starts from the same source of truth. Scaling should be fit on the train split and applied (not re-fit) to val/test.
+
+Total column count in `aggregates.parquet`: 3 metadata (`stay_id`, `label`, `split`) + 66 stats + 2 static = **71 columns**.
 
 ---
 

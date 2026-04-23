@@ -142,10 +142,12 @@ def test_manifest_feature_name_lists_match_on_disk(processed_dir):
     # Labs: 4 values + 4 miss = 8 non-stay-id columns.
     assert len(m.feature_names_labs) == 8
     assert m.feature_names_labs[:4] == ["Lactate", "WBC", "Creatinine", "Platelets"]
-    # Aggregates: 11 features × 6 stats = 66 columns.
-    assert len(m.feature_names_aggregates) == 66
+    # Aggregates: 11 features × 6 stats + 2 static (age, gender_M) = 68 columns.
+    assert len(m.feature_names_aggregates) == 68
     assert m.feature_names_aggregates[0] == "HR_mean"
-    assert m.feature_names_aggregates[-1] == "Platelets_count"
+    # Last stat column, then the two appended static features.
+    assert m.feature_names_aggregates[-3] == "Platelets_count"
+    assert m.feature_names_aggregates[-2:] == ["age", "gender_M"]
 
 
 def test_positive_rate_per_split_keys_match_splits(processed_dir):

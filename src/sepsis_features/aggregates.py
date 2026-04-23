@@ -2,9 +2,12 @@
 
 Output (under ``data/processed/baseline/``)::
 
-    aggregates.parquet                — (N, 69): stay_id + label + split + 66 stats
+    aggregates.parquet                — (N, 71): stay_id + label + split + 66 stats
+                                         + 2 static features (age, gender_M)
     imputation_stats_aggregates.json  — 55 keys ({feature}_{stat} for every
-                                         non-count combination)
+                                         non-count combination; static
+                                         features are non-null by cohort
+                                         contract and never imputed)
 
 Why this module is separate from vitals.py/labs.py
 --------------------------------------------------
@@ -25,8 +28,8 @@ than pulling from ``vitals.pt`` or ``labs/features.parquet`` because:
    either upstream module regresses, this module still produces a clean
    feature matrix.
 
-11 features × 6 stats = 66 numeric columns
-------------------------------------------
+11 features × 6 stats + 2 static = 68 numeric columns
+-----------------------------------------------------
 
 Features (order pinned by config + vitals.py conventions)::
 
@@ -36,6 +39,21 @@ Features (order pinned by config + vitals.py conventions)::
 Stats per feature (fixed order)::
 
     mean, std, min, max, last, count
+
+Followed by two **static per-stay features** appended at the end, after
+``Platelets_count`` (see :data:`STATIC_FEATURE_COLS`)::
+
+    age        int64   — patient age in years, passed straight through
+                          from ``cohort["age"]``.
+    gender_M   int64   — binary: 1 if ``cohort["gender"] == "M"``, else 0.
+
+Static features are **not windowed, not aggregated, not imputed, not
+scaled**. The cohort integrity step guarantees non-null ``age ∈ [18,
+120]`` and ``gender ∈ {M, F}`` (see ``cohort.check_age_present_and_valid``
+/ ``cohort.check_gender_valid``), so no fallback path is needed. Any
+scaling / standardization required by LogReg or similar models is a
+per-model concern, applied downstream by fitting on train and
+transforming val/test (not in this module).
 
 Plus three metadata columns at the front: ``stay_id``, ``label``, ``split``.
 Row order matches ``cohort["stay_id"]`` element-for-element (same row-
@@ -87,6 +105,8 @@ log = logging.getLogger(__name__)
 STAY_ID_COL: str = "stay_id"
 SPLIT_COL: str = "split"
 LABEL_COL: str = "label"
+AGE_COL: str = "age"
+GENDER_COL: str = "gender"
 MINUTES_COL: str = "minutes_from_admission"
 VITAL_NAME_COL: str = "vital_name"
 LAB_NAME_COL: str = "lab_name"
@@ -99,6 +119,12 @@ STATS_ORDER: tuple[str, ...] = ("mean", "std", "min", "max", "last", "count")
 IMPUTABLE_STATS: tuple[str, ...] = ("mean", "std", "min", "max", "last")
 GCS_FEATURE_NAME: str = "GCS_total"
 
+# Static per-stay features appended after the 66 stat columns. Order
+# matters for consumers that index into the matrix by position (e.g.
+# Tarun's LogReg notebook slicing out the last two columns); don't
+# shuffle this tuple without coordinating across the team.
+STATIC_FEATURE_COLS: tuple[str, ...] = ("age", "gender_M")
+
 
 # --------------------------------------------------------------------------- #
 # Public result type
@@ -110,14 +136,19 @@ class AggregatesExtractionResult:
     """Output of :func:`extract_aggregates`.
 
     Attributes:
-        features: (N, 69) DataFrame. First three columns are
+        features: (N, 71) DataFrame. First three columns are
             ``stay_id`` (int64), ``label`` (int64), ``split`` (string);
-            the remaining 66 are ``{feature}_{stat}`` for the 11×6 cross.
+            the next 66 are ``{feature}_{stat}`` for the 11×6 cross; the
+            final two are ``age`` (int64) and ``gender_M`` (int64), both
+            passed through from the cohort with no stats / imputation.
             Row i corresponds to ``cohort.iloc[i]``.
-        feature_names: length-66 list of the stat column names in output
-            order (no ``stay_id`` / ``label`` / ``split``).
+        feature_names: length-68 list of feature column names in output
+            order — 66 stat names followed by ``age`` and ``gender_M``
+            (no ``stay_id`` / ``label`` / ``split``).
         imputation_stats: length-55 mapping ``{feature}_{stat}: train_mean``
-            for every imputable stat. Reused across train/val/test.
+            for every imputable stat. Static features (age, gender_M) are
+            not present here; they are asserted non-null upstream and
+            never imputed.
     """
 
     features: pd.DataFrame
@@ -152,6 +183,18 @@ def build_stat_feature_names(cfg: Config) -> list[str]:
     """
     features = _canonical_features(cfg)
     return [f"{feat}_{stat}" for feat in features for stat in STATS_ORDER]
+
+
+def build_all_feature_names(cfg: Config) -> list[str]:
+    """Return every feature column name emitted by ``extract_aggregates``.
+
+    Length 68: the 66 stat columns followed by the two static features
+    (:data:`STATIC_FEATURE_COLS`). This is the canonical order every
+    downstream consumer (RF / LogReg / XGBoost notebooks, the manifest's
+    ``feature_names_aggregates`` field) must use when indexing by
+    position.
+    """
+    return build_stat_feature_names(cfg) + list(STATIC_FEATURE_COLS)
 
 
 # --------------------------------------------------------------------------- #
@@ -202,7 +245,8 @@ def extract_aggregates(
     # Apply imputation (counts stay as-is; other stats fillna from train).
     _apply_imputation_in_place(wide, imputation_stats, features)
 
-    # Assemble the final DataFrame: stay_id + label + split + 66 stats.
+    # Assemble the final DataFrame: stay_id + label + split + 66 stats
+    # + age + gender_M (see module docstring).
     cohort_ids = cohort[STAY_ID_COL].astype("int64").to_numpy()
     out = pd.DataFrame(
         {
@@ -215,6 +259,18 @@ def extract_aggregates(
     for col in stat_cols:
         out[col] = wide[col].to_numpy()
 
+    # Static features. These are asserted non-null + in-domain by the
+    # cohort integrity checks (check_age_present_and_valid,
+    # check_gender_valid), but we re-assert here so a cohort that
+    # skipped the integrity gate cannot silently smuggle NaN / 'U' into
+    # the training matrix.
+    age_values = _extract_age(cohort)
+    gender_m_values = _extract_gender_m(cohort)
+    out["age"] = age_values
+    out["gender_M"] = gender_m_values
+
+    feature_names = stat_cols + list(STATIC_FEATURE_COLS)
+
     # Row-alignment contract.
     assert len(out) == len(cohort), (
         f"aggregates row count {len(out)} != cohort row count {len(cohort)}"
@@ -222,13 +278,62 @@ def extract_aggregates(
     assert out[STAY_ID_COL].tolist() == cohort_ids.tolist(), (
         "aggregates stay_id order does not match cohort; row-alignment broken"
     )
-    assert list(out.columns) == [STAY_ID_COL, LABEL_COL, SPLIT_COL] + stat_cols
+    assert list(out.columns) == [STAY_ID_COL, LABEL_COL, SPLIT_COL] + feature_names
 
     return AggregatesExtractionResult(
         features=out,
-        feature_names=stat_cols,
+        feature_names=feature_names,
         imputation_stats=imputation_stats,
     )
+
+
+def _extract_age(cohort: pd.DataFrame) -> np.ndarray:
+    """Return ``cohort["age"]`` as int64 after a strict non-null check.
+
+    Raises:
+        ValueError: if the column is missing, has any nulls, or has any
+            value outside ``[18, 120]``. This mirrors
+            :func:`sepsis_features.cohort.check_age_present_and_valid`
+            so a cohort that reaches the extractor without having passed
+            the integrity gate still fails loudly here rather than
+            silently writing NaN to the feature matrix.
+    """
+    if AGE_COL not in cohort.columns:
+        raise ValueError(
+            f"cohort is missing required column {AGE_COL!r}; found: {sorted(cohort.columns)}"
+        )
+    ages = cohort[AGE_COL]
+    n_null = int(ages.isna().sum())
+    if n_null:
+        raise ValueError(f"{n_null} null values in cohort[{AGE_COL!r}]; aggregates.py does not impute static features")
+    invalid = ((ages < 18) | (ages > 120)).sum()
+    if int(invalid):
+        raise ValueError(
+            f"{int(invalid)} stays with age ∉ [18, 120]; run cohort integrity checks before extract_aggregates"
+        )
+    return ages.astype("int64").to_numpy()
+
+
+def _extract_gender_m(cohort: pd.DataFrame) -> np.ndarray:
+    """Binary-encode gender as ``int64`` with strict domain check.
+
+    1 if ``gender == "M"``, 0 if ``gender == "F"``. Anything else raises
+    — a silent ``gender == "M"`` comparison against 'Unknown' / NaN
+    would map to 0, misrepresenting the stay.
+    """
+    if GENDER_COL not in cohort.columns:
+        raise ValueError(
+            f"cohort is missing required column {GENDER_COL!r}; found: {sorted(cohort.columns)}"
+        )
+    genders = cohort[GENDER_COL]
+    n_null = int(genders.isna().sum())
+    bad = sorted(set(genders.dropna().unique()) - {"M", "F"})
+    if n_null or bad:
+        raise ValueError(
+            f"cohort[{GENDER_COL!r}] has {n_null} nulls and unexpected values {bad}; "
+            "expected values ⊆ {'M', 'F'}"
+        )
+    return (genders == "M").astype("int64").to_numpy()
 
 
 # --------------------------------------------------------------------------- #

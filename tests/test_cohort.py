@@ -1,6 +1,6 @@
 """Tests for :mod:`sepsis_features.cohort`.
 
-Runs the 10 integrity checks against the synthetic fixtures and exercises
+Runs the 12 integrity checks against the synthetic fixtures and exercises
 the ``window_too_short`` exclusion by constructing a perturbed cohort.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -15,6 +16,8 @@ from sepsis_features.cohort import (
     EXCLUSION_WINDOW_TOO_SHORT,
     REQUIRED_COLUMNS,
     build_cohort_clean,
+    check_age_present_and_valid,
+    check_gender_valid,
     check_lead_preserved,
     check_splits_present_and_valid,
     check_window_duration_range,
@@ -64,15 +67,66 @@ def test_load_cohort_missing_file_raises(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# All 10 checks pass on the fixtures
+# All 12 checks pass on the fixtures
 # --------------------------------------------------------------------------- #
 
 
-def test_fixtures_pass_all_10_integrity_checks(cohort: pd.DataFrame, cfg) -> None:
+def test_fixtures_pass_all_12_integrity_checks(cohort: pd.DataFrame, cfg) -> None:
     results = run_all_checks(cohort, cfg)
-    assert len(results) == 10
+    assert len(results) == 12
     failures = [(r.name, r.detail) for r in results if not r.passed]
-    assert not failures, f"expected 10/10 pass on fixtures; failures: {failures}"
+    assert not failures, f"expected 12/12 pass on fixtures; failures: {failures}"
+
+
+# --------------------------------------------------------------------------- #
+# Static per-stay features (age + gender) — individual check behavior
+# --------------------------------------------------------------------------- #
+
+
+def test_age_present_and_valid_passes_on_fixtures(cohort: pd.DataFrame) -> None:
+    result = check_age_present_and_valid(cohort)
+    assert result.passed, result.detail
+
+
+def test_age_present_and_valid_flags_nulls(cohort: pd.DataFrame) -> None:
+    perturbed = cohort.copy()
+    perturbed.loc[perturbed.index[0], "age"] = np.nan
+    result = check_age_present_and_valid(perturbed)
+    assert not result.passed
+    assert "null" in result.detail.lower()
+
+
+def test_age_present_and_valid_flags_out_of_range(cohort: pd.DataFrame) -> None:
+    """Values below 18 or above 120 must fail even with no nulls."""
+    perturbed = cohort.copy()
+    perturbed.loc[perturbed.index[0], "age"] = 17  # below floor
+    perturbed.loc[perturbed.index[1], "age"] = 150  # above ceiling
+    result = check_age_present_and_valid(perturbed)
+    assert not result.passed
+    assert "2 stays" in result.detail
+
+
+def test_gender_valid_passes_on_fixtures(cohort: pd.DataFrame) -> None:
+    result = check_gender_valid(cohort)
+    assert result.passed, result.detail
+
+
+def test_gender_valid_flags_nulls(cohort: pd.DataFrame) -> None:
+    perturbed = cohort.copy()
+    perturbed["gender"] = perturbed["gender"].astype(object)
+    perturbed.loc[perturbed.index[0], "gender"] = None
+    result = check_gender_valid(perturbed)
+    assert not result.passed
+    assert "null" in result.detail.lower()
+
+
+def test_gender_valid_flags_unexpected_values(cohort: pd.DataFrame) -> None:
+    perturbed = cohort.copy()
+    perturbed["gender"] = perturbed["gender"].astype(object)
+    perturbed.loc[perturbed.index[0], "gender"] = "U"  # not in {M, F}
+    result = check_gender_valid(perturbed)
+    assert not result.passed
+    assert "'U'" in result.detail or "U" in result.detail
 
 
 # --------------------------------------------------------------------------- #

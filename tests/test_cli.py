@@ -144,7 +144,7 @@ def test_cli_e2e_pipeline_produces_valid_manifest(tmp_path):
     assert sum(manifest.splits.values()) == manifest.n_stays
     assert len(manifest.feature_names_vitals) == 20
     assert len(manifest.feature_names_labs) == 8
-    assert len(manifest.feature_names_aggregates) == 66
+    assert len(manifest.feature_names_aggregates) == 68
 
 
 # --------------------------------------------------------------------------- #
