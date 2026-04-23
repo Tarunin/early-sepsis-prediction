@@ -15,3 +15,6 @@ build/
 
 # Jupyter auto-generated checkpoint files
 .ipynb_checkpoints/
+
+# PRD (local only, not shared)
+PRD.md
