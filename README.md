@@ -62,11 +62,11 @@ This project uses [MIMIC-IV](https://physionet.org/content/mimiciv/), a freely a
 
 ```
 ├── notebooks/
-│   ├── baseline_rf.ipynb            # Random Forest classifier + regressor
+│   ├── XGBoost_RF_baseline.ipynb    # Random Forest classifier + XGBoost regressor
 │   ├── temporal_transformer.ipynb   # Temporal Transformer (classification + regression)
 │   ├── clinicalbert.ipynb           # ClinicalBERT frozen classifier
 │   ├── late_fusion.ipynb            # Classification + regression fusion
-│   └── visualizations.ipynb         # All figures
+│   └── visualizations.ipynb        # All figures
 ├── scripts/
 │   ├── 01_build_cohort.py           # Cohort construction with Sepsis-3 labels
 │   ├── 02_extract_vitals.py         # Vital sign time-series extraction
@@ -125,11 +125,11 @@ DRIVE_BASE = '/content/drive/MyDrive/YOUR_FOLDER'
 ```
 
 Notebook run order:
-1. `baseline_rf.ipynb`
-2. `temporal_transformer.ipynb`
-3. `clinicalbert.ipynb`
-4. `late_fusion.ipynb` (requires outputs from all above)
-5. `visualizations.ipynb` (requires all outputs)
+1. `XGBoost_RF_baseline.ipynb` -- Random Forest classifier + XGBoost regressor 
+2. `temporal_transformer.ipynb` -- Temporal Transformer classifier + regressor 
+3. `clinicalbert.ipynb` -- ClinicalBERT frozen classifier 
+4. `late_fusion.ipynb` -- Classification and regression fusion (requires outputs from 1-3)
+5. `visualizations.ipynb` -- All figures (requires all outputs)
 
 ---
 
