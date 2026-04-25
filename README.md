@@ -37,13 +37,13 @@ Naive baseline MAE: 3.76 hrs
 ## Figures
 
 ### ROC Curves
-![ROC Curves](docs/figures/roc_curves.png)
+<img src="docs/figures/roc_curves.png" width="700"/>
 
 ### Precision-Recall Curves
-![PR Curves](docs/figures/pr_curves.png)
+<img src="docs/figures/pr_curves.png" width="700"/>
 
 ### Regression: Predicted vs Actual Time to Sepsis
-![Regression Predictions](docs/figures/regression_predictions.png)
+<img src="docs/figures/regression_predictions.png" width="900"/>
 
 ---
 
