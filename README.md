@@ -62,7 +62,8 @@ This project uses [MIMIC-IV](https://physionet.org/content/mimiciv/), a freely a
 
 ```
 ├── notebooks/
-│   ├── XGBoost_RF_baseline.ipynb    # Logistic Regressio + Random Forest classifier + XGBoost regressor
+│   ├── logistic_regression.ipynb    # Logistic Regression classifier
+│   ├── XGBoost_RF_baseline.ipynb    # Random Forest classifier + XGBoost regressor
 │   ├── temporal_transformer.ipynb   # Temporal Transformer (classification + regression)
 │   ├── clinicalbert.ipynb           # ClinicalBERT frozen classifier
 │   ├── late_fusion.ipynb            # Classification + regression fusion
@@ -125,11 +126,12 @@ DRIVE_BASE = '/content/drive/MyDrive/YOUR_FOLDER'
 ```
 
 Notebook run order:
-1. `XGBoost_RF_baseline.ipynb` -- Logistic Regression + Random Forest classifier + XGBoost regressor 
-2. `temporal_transformer.ipynb` -- Temporal Transformer classifier + regressor 
-3. `clinicalbert.ipynb` -- ClinicalBERT frozen classifier 
-4. `late_fusion.ipynb` -- Classification and regression fusion (requires outputs from 1-3)
-5. `visualizations.ipynb` -- All figures (requires all outputs)
+1. `logistic_regression.ipynb` -- Logistic Regression classifier
+2. `XGBoost_RF_baseline.ipynb` -- Random Forest classifier + XGBoost regressor 
+3. `temporal_transformer.ipynb` -- Temporal Transformer classifier + regressor 
+4. `clinicalbert.ipynb` -- ClinicalBERT frozen classifier 
+5. `late_fusion.ipynb` -- Classification and regression fusion (requires outputs from 1-3)
+6. `visualizations.ipynb` -- All figures (requires all outputs)
 
 ---
 
